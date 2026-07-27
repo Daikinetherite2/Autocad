@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Tracking - Connect & Invert Color</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Library MediaPipe -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        .mirror-view {
+            transform: scaleX(-1);
+        }
+        
+        .toggle-checkbox:checked {
+            right: 0;
+            border-color: #10B981;
+        }
+        .toggle-checkbox:checked + .toggle-label {
+            background-color: #10B981;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex flex-col items-center justify-center p-4 font-sans">
+
+    <div class="text-center mb-6 w-full max-w-4xl">
+        <h1 class="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400 mb-2">
+            Penyambung 2 Tangan + Invert Color
+        </h1>
+        <p class="text-gray-400 text-sm">Angkat KEDUA-DUA belah tangan untuk melihat jambatan 3D (Invert Color)</p>
+    </div>
+
+    <!-- Container Utama -->
+    <div class="relative w-full max-w-4xl bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-700 aspect-video mb-4">
+        <video id="input_video" class="hidden" autoplay playsinline></video>
+        <canvas id="output_canvas" class="w-full h-full object-cover mirror-view"></canvas>
+        
+        <!-- Loading UI -->
+        <div id="loading_screen" class="absolute inset-0 bg-gray-900/90 flex flex-col items-center justify-center z-10 backdrop-blur-sm transition-opacity duration-500">
+            <svg class="animate-spin h-10 w-10 text-emerald-500 mb-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="text-lg font-medium animate-pulse">Menyiapkan Kamera & AI...</p>
+        </div>
+
+        <div class="absolute top-4 left-4 bg-black/60 backdrop-blur-md px-3 py-1 rounded-full text-xs text-emerald-400 border border-emerald-500/30 font-mono">
+            <span id="status_text">● Menunggu Kamera</span>
+        </div>
+    </div>
+
+    <!-- Toggle Controls -->
+    <div class="flex flex-wrap items-center justify-center w-full max-w-4xl bg-gray-800 p-4 rounded-lg border border-gray-700 gap-6">
+        <div class="flex items-center">
+            <span class="mr-3 text-sm font-medium text-gray-300">Tunjuk Titik Sendi</span>
+            <div class="relative inline-block w-10 mr-2 align-middle select-none transition duration-200 ease-in">
+                <input type="checkbox" name="toggle" id="toggle-tracking" checked class="toggle-checkbox absolute block w-6 h-6 rounded-full bg-white border-4 appearance-none cursor-pointer transition-all duration-300 z-10 top-0 right-0 border-green-500"/>
+                <label for="toggle-tracking" class="toggle-label block overflow-hidden h-6 rounded-full bg-green-500 cursor-pointer transition-all duration-300"></label>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const loadingScreen = document.getElementById('loading_screen');
+        const statusText = document.getElementById('status_text');
+        
+        const toggleTracking = document.getElementById('toggle-tracking');
+
+        let isModelLoaded = false;
+
+        // FUNGSI BARU: Menyambungkan Tangan 1 dan Tangan 2
+        function drawConnectedHands(ctx, hand1, hand2, width, height) {
+            // Kita ambil 3 titik dasar di telapak tangan untuk kedua-dua belah tangan
+            // 0 = Pergelangan tangan, 5 = Pangkal telunjuk, 17 = Pangkal kelingking
+            
+            // Koordinat Tangan Pertama
+            const h1p0 = { x: hand1[0].x * width, y: hand1[0].y * height };
+            const h1p5 = { x: hand1[5].x * width, y: hand1[5].y * height };
+            const h1p17 = { x: hand1[17].x * width, y: hand1[17].y * height };
+
+            // Koordinat Tangan Kedua
+            const h2p0 = { x: hand2[0].x * width, y: hand2[0].y * height };
+            const h2p5 = { x: hand2[5].x * width, y: hand2[5].y * height };
+            const h2p17 = { x: hand2[17].x * width, y: hand2[17].y * height };
+
+            ctx.save();
+
+            // RAHASIA INVERT COLOR:
+            // Blend mode 'difference' akan menterbalikkan warna video yang ada di belakangnya
+            ctx.globalCompositeOperation = 'difference'; 
+            
+            // Kita warnakan 'putih' di dalam shape, sebab putih + difference = warna invert sepenuhnya.
+            // Kalau nak efek biru sikit, boleh guna rgba(255, 255, 255, 0.8) atau warna kuning muda
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)'; 
+
+            // Lukis satah 1 (Sambungan telunjuk dan kelingking)
+            ctx.beginPath();
+            ctx.moveTo(h1p5.x, h1p5.y); ctx.lineTo(h1p17.x, h1p17.y); 
+            ctx.lineTo(h2p17.x, h2p17.y); ctx.lineTo(h2p5.x, h2p5.y);
+            ctx.closePath(); ctx.fill();
+
+            // Lukis satah 2 (Sambungan pergelangan ke telunjuk)
+            ctx.beginPath();
+            ctx.moveTo(h1p0.x, h1p0.y); ctx.lineTo(h1p5.x, h1p5.y); 
+            ctx.lineTo(h2p5.x, h2p5.y); ctx.lineTo(h2p0.x, h2p0.y);
+            ctx.closePath(); ctx.fill();
+
+            // Lukis satah 3 (Sambungan pergelangan ke kelingking)
+            ctx.beginPath();
+            ctx.moveTo(h1p0.x, h1p0.y); ctx.lineTo(h1p17.x, h1p17.y); 
+            ctx.lineTo(h2p17.x, h2p17.y); ctx.lineTo(h2p0.x, h2p0.y);
+            ctx.closePath(); ctx.fill();
+
+            // Lukis Garis Tepi (Wireframe/AutoCAD Line)
+            ctx.strokeStyle = '#00FF00'; // Warna Hijau Neon/Cyan
+            ctx.lineWidth = 3;
+
+            // Segitiga Tangan 1
+            ctx.beginPath(); ctx.moveTo(h1p0.x, h1p0.y); ctx.lineTo(h1p5.x, h1p5.y); ctx.lineTo(h1p17.x, h1p17.y); ctx.closePath(); ctx.stroke();
+            // Segitiga Tangan 2
+            ctx.beginPath(); ctx.moveTo(h2p0.x, h2p0.y); ctx.lineTo(h2p5.x, h2p5.y); ctx.lineTo(h2p17.x, h2p17.y); ctx.closePath(); ctx.stroke();
+            
+            // Garis sambungan panjang antara dua tangan
+            ctx.beginPath(); ctx.moveTo(h1p0.x, h1p0.y); ctx.lineTo(h2p0.x, h2p0.y); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(h1p5.x, h1p5.y); ctx.lineTo(h2p5.x, h2p5.y); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(h1p17.x, h1p17.y); ctx.lineTo(h2p17.x, h2p17.y); ctx.stroke();
+
+            ctx.restore();
+        }
+
+        function onResults(results) {
+            if (!isModelLoaded) {
+                loadingScreen.style.opacity = '0';
+                setTimeout(() => { loadingScreen.style.display = 'none'; }, 500);
+                statusText.innerText = '● Tracking Aktif (Sila angkat 2 tangan)';
+                isModelLoaded = true;
+            }
+
+            canvasElement.width = videoElement.videoWidth;
+            canvasElement.height = videoElement.videoHeight;
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Lukis video kamera
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            // Jika ada tangan dikesan
+            if (results.multiHandLandmarks) {
+                
+                // Syarat: JIKA ADA DUA TANGAN (Tangan 1 & Tangan 2), baru lukis kotak penyambung invert color
+                if (results.multiHandLandmarks.length === 2) {
+                    drawConnectedHands(
+                        canvasCtx, 
+                        results.multiHandLandmarks[0], // Tangan Pertama
+                        results.multiHandLandmarks[1], // Tangan Kedua
+                        canvasElement.width, 
+                        canvasElement.height
+                    );
+                }
+
+                // Lukis titik tangan biasa jika toggle ON
+                if (toggleTracking.checked) {
+                    for (const landmarks of results.multiHandLandmarks) {
+                        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+                        drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1, radius: 4});
+                    }
+                }
+            }
+            canvasCtx.restore();
+        }
+
+        // Inisialisasi MediaPipe
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 2, // Wajib 2 untuk sambungkan dua belah tangan
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onResults);
+
+        // Mula Kamera
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+
+        camera.start().catch((err) => {
+            statusText.innerText = '● Akses Kamera Gagal';
+            statusText.classList.replace('text-emerald-400', 'text-red-500');
+        });
+
+    </script>
+</body>
+</html>
